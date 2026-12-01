@@ -115,10 +115,9 @@ async def _pair_environment(
         secure_endpoint = False
     if not secure_endpoint:
         raise T3ClientError("T3 Connect returned an invalid environment API URL")
-    token = await T3Client.exchange_pairing_credential(
+    token = await T3Client.access_token_for(
         session, base_url, pairing_credential
     )
-    await T3Client(session, base_url, token).shell_snapshot()
     return {
         CONF_ENVIRONMENT_ID: record["environmentId"],
         "name": record["label"],
@@ -201,7 +200,7 @@ class T3CodeConfigFlow(ConfigFlow, domain=DOMAIN):
                     await self.async_set_unique_id(environment_id)
                     self._abort_if_unique_id_configured()
                     try:
-                        access_token = await T3Client.exchange_pairing_credential(
+                        access_token = await T3Client.access_token_for(
                             session, base_url, user_input[CONF_TOKEN]
                         )
                         client = T3Client(session, base_url, access_token)
@@ -537,10 +536,9 @@ class T3CodeOptionsFlow(OptionsFlow):
         )
         if environment is None:
             raise T3ClientError("Select a configured T3 Code environment")
-        access_token = await T3Client.exchange_pairing_credential(
+        access_token = await T3Client.access_token_for(
             session, environment["base_url"], user_input[CONF_TOKEN]
         )
-        await T3Client(session, environment["base_url"], access_token).shell_snapshot()
         renewed = [
             {**item, CONF_TOKEN: access_token}
             if item[CONF_ENVIRONMENT_ID] == environment_id
@@ -619,9 +617,8 @@ class T3CodeOptionsFlow(OptionsFlow):
     async def _async_renew_direct(
         session: ClientSession, base_url: str, pairing_credential: str
     ) -> dict[str, str]:
-        """Exchange a newly issued direct-pairing credential."""
-        access_token = await T3Client.exchange_pairing_credential(
+        """Accept a new pairing credential or a ready bearer token."""
+        access_token = await T3Client.access_token_for(
             session, base_url, pairing_credential
         )
-        await T3Client(session, base_url, access_token).shell_snapshot()
         return {CONF_TOKEN: access_token}

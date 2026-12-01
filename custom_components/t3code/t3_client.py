@@ -22,6 +22,8 @@ from .errors import T3ClientError, T3PermissionError, request_failure
 
 _LOGGER = logging.getLogger(__name__)
 RPC_TIMEOUT = 120
+# One-time pairing credentials are short codes; bearer session tokens are far longer.
+BEARER_TOKEN_MIN_LENGTH = 32
 
 
 class DpopProofSigner(Protocol):
@@ -170,6 +172,27 @@ class T3Client:
             or granted_scope != "orchestration:read"
         ):
             raise T3ClientError("T3 Code did not issue the requested read-only session")
+        return token
+
+    @staticmethod
+    async def access_token_for(
+        session: ClientSession, base_url: str, credential: str
+    ) -> str:
+        """Turn what the user entered into a validated bearer token.
+
+        A one-time pairing credential (short) is exchanged for a 30-day read-only session. A ready
+        bearer token (long), e.g. from ``t3 auth session issue --scope orchestration:read --ttl 365d``,
+        is used as it is, so its lifetime is whatever the issuer chose. Either way the token must be
+        able to read the shell snapshot before it is accepted.
+        """
+        credential = credential.strip()
+        if len(credential) < BEARER_TOKEN_MIN_LENGTH:
+            token = await T3Client.exchange_pairing_credential(
+                session, base_url, credential
+            )
+        else:
+            token = credential
+        await T3Client(session, base_url, token).shell_snapshot()
         return token
 
     @property
