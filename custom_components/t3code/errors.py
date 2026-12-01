@@ -25,8 +25,12 @@ class T3PermissionError(T3ClientError):
         self.permission = permission
         super().__init__(
             f"T3 Code requires the {permission or 'an additional'} permission "
-            f"for {method}, which the orchestration:read session does not grant"
+            f"for {method}, which this session does not grant"
         )
+
+
+class T3ScopeError(T3ClientError):
+    """A supplied bearer token grants more, or less, than read-only monitoring."""
 
 
 def request_failure(action: str, err: Exception) -> T3ClientError:

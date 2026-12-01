@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from typing import Any, Protocol
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -12,16 +13,25 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from aiohttp import ClientError, ClientSession, WSMsgType
 
 from .const import (
+    BEARER_TOKEN_ALLOWED_SCOPES,
     ORCHESTRATION_PROTOCOL_HEADER,
     ORCHESTRATION_PROTOCOL_VERSION,
     RPC_SERVER_GET_USAGE_SUMMARY,
     RPC_SUBSCRIBE_SERVER_CONFIG,
     RPC_SUBSCRIBE_SHELL,
+    SCOPE_ORCHESTRATION_READ,
 )
-from .errors import T3ClientError, T3PermissionError, request_failure
+from .errors import T3ClientError, T3PermissionError, T3ScopeError, request_failure
 
 _LOGGER = logging.getLogger(__name__)
 RPC_TIMEOUT = 120
+# One-time pairing credentials are 12-character codes; bearer session tokens are
+# signed and several hundred characters long, so length tells them apart.
+BEARER_TOKEN_MIN_LENGTH = 32
+# RFC 6750 token syntax: nothing that could break out of the Authorization header.
+_BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~+/-]+=*")
+_SCOPE_NAME = re.compile(r"[a-z][a-z-]*:[a-z][a-z-]*")
+_MAX_LISTED_SCOPES = 4
 
 
 class DpopProofSigner(Protocol):
@@ -60,6 +70,16 @@ def _shell_chunk_items(
     if not all(isinstance(item, dict) for item in values):
         raise T3ClientError("T3 Code sent an invalid shell WebSocket event")
     return values
+
+
+def _scope_list(scopes: frozenset[str]) -> str:
+    """Name a few scopes for a diagnostic, never echoing malformed server text."""
+    named = sorted(scope for scope in scopes if _SCOPE_NAME.fullmatch(scope))
+    listed = named[:_MAX_LISTED_SCOPES]
+    remaining = len(scopes) - len(listed)
+    if remaining:
+        listed.append(f"{remaining} more")
+    return ", ".join(listed)
 
 
 def _rpc_request(
@@ -172,6 +192,37 @@ class T3Client:
             raise T3ClientError("T3 Code did not issue the requested read-only session")
         return token
 
+    @staticmethod
+    async def access_token_for(
+        session: ClientSession, base_url: str, credential: str
+    ) -> str:
+        """Turn what the user entered into a validated read-only bearer token.
+
+        A one-time pairing credential (short) is exchanged for a session narrowed
+        to ``orchestration:read``. A ready bearer token (long), for example from
+        ``t3 auth session issue``, is used as it is, so its lifetime is whatever
+        the issuer chose, but only once T3 confirms it grants nothing beyond
+        ``BEARER_TOKEN_ALLOWED_SCOPES``. Either way the token must be able to
+        read the shell snapshot before it is accepted.
+        """
+        credential = credential.strip()
+        if len(credential) < BEARER_TOKEN_MIN_LENGTH:
+            token = await T3Client.exchange_pairing_credential(
+                session, base_url, credential
+            )
+            client = T3Client(session, base_url, token)
+        else:
+            if not _BEARER_TOKEN.fullmatch(credential):
+                raise T3ClientError(
+                    "The bearer token contains spaces or other characters a token "
+                    "cannot have. Paste only the token itself."
+                )
+            token = credential
+            client = T3Client(session, base_url, token)
+            await client.require_read_only_session()
+        await client.shell_snapshot()
+        return token
+
     @property
     def headers(self) -> dict[str, str]:
         return {"Authorization": f"{'DPoP' if self._dpop else 'Bearer'} {self._token}"}
@@ -198,6 +249,57 @@ class T3Client:
         if not isinstance(environment_id, str) or not environment_id:
             raise T3ClientError("T3 Code returned an invalid environment descriptor")
         return environment_id
+
+    async def session_scopes(self) -> frozenset[str]:
+        """Ask T3 which scopes this client's session really grants."""
+        try:
+            url = f"{self._base_url}/api/auth/session"
+            async with self._session.get(
+                url, headers=self._auth_headers("GET", url)
+            ) as response:
+                response.raise_for_status()
+                payload = await response.json()
+        except (ClientError, TimeoutError, ValueError) as err:
+            raise request_failure("Session request", err) from err
+        # T3 answers an unknown, expired, or revoked token with HTTP 200 and
+        # ``authenticated: false`` rather than with 401.
+        if not isinstance(payload, dict) or payload.get("authenticated") is not True:
+            raise T3ClientError(
+                "T3 Code did not accept the bearer token. It may be expired, "
+                "revoked, or issued by a different environment."
+            )
+        granted: set[str] = set()
+        # ``scopes`` is the coarse legacy view and ``permissions`` what current
+        # servers enforce; a token is only as narrow as both together.
+        for key in ("scopes", "permissions"):
+            values = payload.get(key, [])
+            if not isinstance(values, list) or not all(
+                isinstance(value, str) for value in values
+            ):
+                raise T3ClientError("T3 Code returned an invalid session description")
+            granted.update(values)
+        return frozenset(granted)
+
+    async def require_read_only_session(self) -> None:
+        """Refuse a session that cannot read the shell or can do more than read."""
+        granted = await self.session_scopes()
+        if not granted:
+            raise T3ScopeError(
+                "T3 Code did not report the bearer token's scopes, so it cannot be "
+                "confirmed as read-only. Use a one-time pairing credential instead."
+            )
+        if SCOPE_ORCHESTRATION_READ not in granted:
+            raise T3ScopeError(
+                f"The bearer token does not grant {SCOPE_ORCHESTRATION_READ}. "
+                f"Issue one with --scope {SCOPE_ORCHESTRATION_READ}."
+            )
+        excess = granted - BEARER_TOKEN_ALLOWED_SCOPES
+        if excess:
+            raise T3ScopeError(
+                f"The bearer token also grants {_scope_list(excess)}. Home "
+                "Assistant only reads, so issue a token limited to "
+                f"{', '.join(sorted(BEARER_TOKEN_ALLOWED_SCOPES, reverse=True))}."
+            )
 
     async def shell_snapshot(self) -> dict[str, Any]:
         """Fetch a baseline v2 shell snapshot over authenticated HTTP."""

@@ -188,8 +188,8 @@ class T3UsageCoordinator(DataUpdateCoordinator[UsageCoordinatorData]):
                     raise result
                 self._summary_errors.add(environment_id)
                 if isinstance(result, T3PermissionError):
-                    # Newer T3 servers gate usage behind diagnostics:read; this
-                    # integration deliberately stays on orchestration:read only.
+                    # Newer T3 servers gate usage behind diagnostics:read, which a
+                    # paired session never has; only a bearer token can carry it.
                     if environment_id not in self._permission_logged:
                         self._permission_logged.add(environment_id)
                         _LOGGER.info(

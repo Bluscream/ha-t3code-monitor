@@ -38,6 +38,20 @@ Run this for the target environment and copy the credential from the output. In 
 
 The integration exchanges the one-time credential for a bearer session narrowed to **only** `orchestration:read`. T3 Code currently issues these bearer sessions for 30 days; when one expires, use the integration's **Configure** option with a newly created pairing credential to renew. Pairing credentials are short-lived and single-use. T3's `orchestration:read` scope is still broader than status telemetry because it permits reading files accessible to the server account.
 
+### Bearer token instead of a pairing credential
+
+To avoid renewing every 30 days, or to enable the usage sensors on servers that require `diagnostics:read` for them, issue a bearer token on the T3 host and enter it in the same field, during setup or later through **Configure**:
+
+```sh
+t3 auth session issue --scope orchestration:read --scope diagnostics:read --ttl 365d --label "Home Assistant" --token-only
+```
+
+Leave out `--scope diagnostics:read` if you do not want the usage sensors. Always pass `--scope`: without it `t3 auth session issue` grants its full default set, including operating, terminal, and filesystem-write access.
+
+The token is used exactly as issued and is never exchanged, so it expires when its `--ttl` runs out. Before accepting it, the integration asks T3 (`GET /api/auth/session`) which scopes it carries and refuses it unless it grants `orchestration:read` and nothing other than `orchestration:read` and `diagnostics:read`; a broader token is never stored. Anything of 32 characters or more in the credential field is treated as a bearer token, anything shorter as a pairing credential.
+
+A bearer token is a long-lived secret stored in Home Assistant's configuration storage. Prefer an HTTPS or otherwise private (for example tailnet) environment URL, and revoke a token you no longer use with `t3 auth session list` and `t3 auth session revoke <session-id>`.
+
 ## Entities
 
 Each environment creates these count sensors, all describing visible (not archived, not deleted) T3 threads rather than operating-system processes:
@@ -117,15 +131,15 @@ Provider limit sensors are created when T3 reports quota windows for configured 
 - The WebSocket stream is a coalesced state projection, not an audit log. A 30-second snapshot refresh reconciles missed updates; brief intermediate states may not appear.
 - Reconnect and poll snapshots announce missed request and run transitions (once each) but cannot recover intermediate states that were already gone.
 - Usage history and quota coverage depend on T3 Code's provider support and accessible transcript sources.
-- T3 Code 0.1.5 requires the `diagnostics:read` permission for `server.getUsageSummary`. This integration only ever requests `orchestration:read`, so on such servers the usage token/cost sensors stay unavailable (logged once at info level). Provider limit windows from `subscribeServerConfig` still work.
+- T3 Code 0.1.5 requires the `diagnostics:read` permission for `server.getUsageSummary`. A pairing credential is only ever exchanged for `orchestration:read`, so with one the usage token/cost sensors stay unavailable on such servers (logged once at info level); a bearer token that also carries `diagnostics:read` enables them. Provider limit windows from `subscribeServerConfig` work either way.
 
 ## Connection troubleshooting
 
-The setup form shows the latest connection diagnostic. Home Assistant logs initial setup failures and later connection changes under `custom_components.t3code.coordinator`, with the affected environment name and ID. Repeated reconnect failures are reduced to debug-level messages until the connection recovers. Config-flow and credential renewal issues are logged under `custom_components.t3code.config_flow`. The URL must be the T3 environment's API origin, such as `http://192.168.1.20:3773` or the direct environment hostname provided by T3 Connect. Do not enter `app.t3.codes`, a T3 account page, or a `/pair` URL. Also confirm the HA host itself can resolve and reach that address. Diagnostics intentionally omit credentials, URL paths, and query strings. If setup still fails, share the relevant warning and error lines, but never share the pairing credential or access token.
+The setup form shows the latest connection diagnostic. Home Assistant logs initial setup failures and later connection changes under `custom_components.t3code.coordinator`, with the affected environment name and ID. Repeated reconnect failures are reduced to debug-level messages until the connection recovers. Config-flow and credential renewal issues are logged under `custom_components.t3code.config_flow`. The URL must be the T3 environment's API origin, such as `http://192.168.1.20:3773` or the direct environment hostname provided by T3 Connect. Do not enter `app.t3.codes`, a T3 account page, or a `/pair` URL. Also confirm the HA host itself can resolve and reach that address. Diagnostics intentionally omit credentials, URL paths, and query strings. If setup still fails, share the relevant warning and error lines, but never share the pairing credential, bearer token, or access token.
 
 ### T3 Connect account setup
 
-Choose **T3 Connect account** during setup to authorize Home Assistant with T3's OAuth device flow and discover environments already linked to the account. Select one or more environments, then create and enter a one-time pairing credential on each selected T3 host. Home Assistant uses the discovered managed endpoint URL to exchange each credential directly for `orchestration:read`; it does not use the relay DPoP connection exchange. The aggregate sensors sum counts across selected environments. Pairing credentials are single-use, and the resulting access tokens can be renewed from the integration's **Configure** action using newly created pairing credentials. This flow does not create environment links or change T3 settings.
+Choose **T3 Connect account** during setup to authorize Home Assistant with T3's OAuth device flow and discover environments already linked to the account. Select one or more environments, then create and enter a one-time pairing credential on each selected T3 host. Home Assistant uses the discovered managed endpoint URL to exchange each credential directly for `orchestration:read`; it does not use the relay DPoP connection exchange. The aggregate sensors sum counts across selected environments. Pairing credentials are single-use, and the resulting access tokens can be renewed from the integration's **Configure** action using newly created pairing credentials. A read-only bearer token is accepted in place of a pairing credential here too. This flow does not create environment links or change T3 settings.
 
 ## License
 

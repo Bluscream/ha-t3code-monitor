@@ -17,6 +17,14 @@ CONNECTION_TYPE_CONNECT_PAIRING = "connect_pairing"
 
 PLATFORMS = ["sensor", "binary_sensor", "event"]
 
+SCOPE_ORCHESTRATION_READ = "orchestration:read"
+SCOPE_DIAGNOSTICS_READ = "diagnostics:read"
+# Everything a bearer token supplied by the user may grant. The integration only
+# reads, so a token that can also operate or write is refused rather than stored.
+BEARER_TOKEN_ALLOWED_SCOPES = frozenset(
+    {SCOPE_ORCHESTRATION_READ, SCOPE_DIAGNOSTICS_READ}
+)
+
 # Live run phases and finished run statuses from T3 orchestration protocol v2.
 ACTIVE_RUN_STATUSES = ("preparing", "queued", "starting", "running", "waiting")
 TERMINAL_RUN_STATUSES = (
